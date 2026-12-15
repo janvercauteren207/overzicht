@@ -67,6 +67,7 @@ button{cursor:pointer}
     <button class="chip" type="button" data-f="live" aria-pressed="false">Startbaar<small id="nLive">0</small></button>
     <button class="chip" type="button" data-f="code" aria-pressed="false">Alleen code<small id="nCode">0</small></button>
   </div>
+  <button class="chip" id="pvBtn" type="button" aria-pressed="true" title="Toon de echte startpagina als levend voorbeeld (een eigen afbeelding preview.png blijft altijd zichtbaar)">Live voorbeeld</button>
   <select class="sort" id="sort" aria-label="Sorteren">
     <option value="recent">Laatst bijgewerkt</option>
     <option value="naam">Naam A–Z</option>
@@ -81,15 +82,20 @@ button{cursor:pointer}
 .note button{margin-left:8px;padding:4px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:18px}
 .card{position:relative;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden;transition:transform .18s,box-shadow .18s,border-color .18s}
+.card[hidden]{display:none}
 .card.play{cursor:pointer}
 .card.play:hover{transform:translateY(-4px);box-shadow:var(--shadow);border-color:var(--acc)}
 .thumb{position:relative;aspect-ratio:16/9;overflow:hidden;background:#222}
 .thumb>svg{display:block;width:100%;height:100%}
 .card.off .thumb>svg{filter:saturate(.3) brightness(.78)}
-.tags{position:absolute;left:10px;top:10px;display:flex;gap:6px;flex-wrap:wrap;max-width:calc(100% - 20px)}
+.pv{position:absolute;left:0;top:0;width:1280px;height:720px;border:0;background:#fff;transform-origin:0 0;transform:scale(var(--s,.25));pointer-events:none;opacity:0;transition:opacity .5s}
+.pv.on{opacity:1}
+.pvimg{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;background:#111;opacity:0;transition:opacity .4s}
+.pvimg.on{opacity:1}
+.tags{z-index:2;position:absolute;left:10px;top:10px;display:flex;gap:6px;flex-wrap:wrap;max-width:calc(100% - 20px)}
 .tag{padding:3px 9px;border-radius:999px;background:rgba(10,12,18,.72);color:#e9edf5;font-size:11.5px;font-weight:700;letter-spacing:.02em;backdrop-filter:blur(4px)}
 .tag.live::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:6px;box-shadow:0 0 0 3px rgba(90,208,138,.25)}
-.playbtn{position:absolute;inset:0;display:grid;place-items:center;border:0;padding:0;background:rgba(0,0,0,.34);opacity:0;transition:opacity .18s;color:#fff}
+.playbtn{z-index:2;position:absolute;inset:0;display:grid;place-items:center;border:0;padding:0;background:rgba(0,0,0,.34);opacity:0;transition:opacity .18s;color:#fff}
 .card.play:hover .playbtn,.playbtn:focus-visible{opacity:1}
 .disc{display:grid;place-items:center;width:62px;height:62px;border-radius:50%;background:var(--acc);color:var(--accink);box-shadow:0 6px 20px rgba(0,0,0,.45);transform:scale(.85);transition:transform .18s}
 .card.play:hover .disc{transform:scale(1)}
@@ -181,7 +187,7 @@ const h = (tag, props = {}, ...kids) => {
 
 /* ---------- gegevens ---------- */
 let repos = [], fetchedAt = 0;
-let view = { q: '', f: 'alles', sort: 'recent' };
+let view = { q: '', f: 'alles', sort: 'recent', pv: true };
 try { Object.assign(view, JSON.parse(localStorage.getItem(VIEW_KEY)) || {}, { q: '' }); } catch (e) {}
 
 // het adres waar het programma van een repository draait (GitHub Pages)
@@ -252,6 +258,7 @@ function card(r) {
   const play = r.pages;
   const thumb = h('div', { class: 'thumb' });
   thumb.innerHTML = art(r.name);
+  if (play) { thumb.dataset.pv = pagesUrl(r); thumb.dataset.repo = r.name; }
   thumb.append(h('div', { class: 'tags' },
     h('span', { class: 'tag' + (play ? ' live' : '') }, play ? 'Startbaar' : 'Alleen code'),
     r.fork && h('span', { class: 'tag' }, 'Fork'),
@@ -300,18 +307,83 @@ function visible() {
   return list.sort((a, b) => (b.pages - a.pages) || by(a, b));   // startbare programma's staan altijd voorop
 }
 
-function render() {
+/* ---------- voorbeelden: de echte startpagina, verkleind, in elke kaart ---------- */
+const PV_W = 1280;
+const pvOk = () => view.pv && !document.hidden && !current;
+const pvThumb = c => c.el.querySelector('.thumb[data-pv]');
+// eigen afbeelding: een bestand preview.png (of .jpg/.jpeg/.webp) in de hoofdmap van de repository gaat voor op het live voorbeeld
+const IMG_KEY = 'programmas:afb:v1:' + USER.toLowerCase(), IMG_EXT = ['png', 'jpg', 'jpeg', 'webp'];
+let imgCache = {};
+try { imgCache = JSON.parse(localStorage.getItem(IMG_KEY)) || {}; } catch (e) {}
+const imgSave = () => { try { localStorage.setItem(IMG_KEY, JSON.stringify(imgCache)); } catch (e) {} };
+const probe = url => new Promise(res => { const i = new Image(); i.onload = () => res(true); i.onerror = () => res(false); i.src = url; });
+async function findImage(r) {
+  const v = '?v=' + encodeURIComponent(r.pushed || ''), c = imgCache[r.name];
+  if (c && (c.f || Date.now() - c.t < 10 * 60 * 1000) && c.v === r.pushed) return c.f ? pagesUrl(r) + c.f + v : null;   // onthouden: geen nutteloze aanvragen
+  for (const ext of IMG_EXT) {
+    if (await probe(pagesUrl(r) + 'preview.' + ext + v)) { imgCache[r.name] = { f: 'preview.' + ext, t: Date.now(), v: r.pushed }; imgSave(); return pagesUrl(r) + 'preview.' + ext + v; }
+  }
+  imgCache[r.name] = { f: '', t: Date.now(), v: r.pushed }; imgSave(); return null;
+}
+function showImg(t, url, r) {
+  const i = h('img', { class: 'pvimg', src: url, alt: '', decoding: 'async' });
+  i.addEventListener('load', () => i.classList.add('on'));
+  i.addEventListener('error', () => { i.remove(); delete imgCache[r.name]; imgSave(); if (t.__vis && pvOk()) startPv(t); });
+  t.querySelector('svg').after(i);
+}
+function startPv(t) {
+  if (t.querySelector('.pv')) return;
+  // afgeschermd (sandbox zonder allow-same-origin): het voorbeeld kan niets opslaan, dus nooit een bewaard spel of bestand overschrijven
+  const f = h('iframe', { class: 'pv', src: t.dataset.pv, tabindex: '-1', 'aria-hidden': 'true', inert: true, title: 'Voorbeeld', sandbox: 'allow-scripts', referrerpolicy: 'no-referrer', width: PV_W, height: 720 });
+  f.addEventListener('load', () => f.classList.add('on'));
+  t.querySelector('svg').after(f);
+}
+const stopPv = t => { const f = t.querySelector('.pv'); if (f) f.remove(); };
+function ensurePv(t, visible) {
+  t.__vis = visible;
+  if (!visible || !pvOk()) stopPv(t);                // het live voorbeeld draait alleen als het mag en in beeld is
+  if (!visible || t.querySelector('.pvimg')) return;
+  const r = repos.find(x => x.name === t.dataset.repo); if (!r) return;
+  findImage(r).then(u => {
+    if (!t.isConnected || !t.__vis || t.querySelector('.pvimg')) return;
+    if (u) { stopPv(t); showImg(t, u, r); } else if (pvOk()) startPv(t);
+  });
+}
+const pvIO = new IntersectionObserver(es => { for (const e of es) ensurePv(e.target, e.isIntersecting); }, { rootMargin: '300px 0px' });
+const pvRO = new ResizeObserver(es => { for (const e of es) e.target.style.setProperty('--s', (e.contentRect.width / PV_W).toFixed(4)); });
+function refreshPv() {                       // opnieuw beoordelen wat er mag draaien
+  for (const c of cards.values()) { const t = pvThumb(c); if (!t) continue; if (!pvOk()) stopPv(t); pvIO.unobserve(t); pvIO.observe(t); }
+}
+
+/* ---------- kaarten ---------- */
+const cards = new Map();                     // naam -> { key, el }; kaarten blijven bestaan zodat zoeken/sorteren de voorbeelden niet herlaadt
+function syncCards() {
   const grid = $('#grid');
   grid.setAttribute('aria-busy', 'false');
-  const list = visible();
-  grid.replaceChildren();
-  if (!repos.length) {
-    grid.append(h('div', { class: 'empty' }, h('b', { text: 'Nog geen repositories' }), 'Dit account heeft geen openbare repositories.'));
-  } else if (!list.length) {
+  grid.querySelectorAll('.sk').forEach(e => e.remove());
+  const names = new Set(repos.map(r => r.name));
+  const drop = c => { const t = pvThumb(c); if (t) { pvIO.unobserve(t); pvRO.unobserve(t); } };
+  for (const [n, c] of cards) if (!names.has(n)) { drop(c); c.el.remove(); cards.delete(n); }
+  for (const r of repos) {
+    const key = JSON.stringify([r.desc, r.pages, r.pushed, r.stars, r.lang, r.fork, r.archived]);
+    const old = cards.get(r.name);
+    if (old && old.key === key) continue;
+    const el = card(r);
+    if (old) { drop(old); old.el.replaceWith(el); } else grid.append(el);
+    const c = { key, el }; cards.set(r.name, c);
+    const t = pvThumb(c); if (t) { pvRO.observe(t); pvIO.observe(t); }
+  }
+}
+function layout() {
+  const list = visible(), rank = new Map(list.map((r, i) => [r.name, i]));
+  for (const [n, c] of cards) { const i = rank.get(n); c.el.hidden = i === undefined; if (i !== undefined) c.el.style.order = i; }
+  const grid = $('#grid'); const old = $('#empty'); if (old) old.remove();
+  if (!repos.length) grid.append(h('div', { class: 'empty', id: 'empty' }, h('b', { text: 'Nog geen repositories' }), 'Dit account heeft geen openbare repositories.'));
+  else if (!list.length) {
     const reset = h('button', { type: 'button' }, 'Toon alles');
-    reset.onclick = () => { view.q = ''; view.f = 'alles'; $('#q').value = ''; sync(); render(); };
-    grid.append(h('div', { class: 'empty' }, h('b', { text: 'Niets gevonden' }), 'Probeer een andere zoekterm of filter.', h('br'), reset));
-  } else grid.append(...list.map(card));
+    reset.onclick = () => { view.q = ''; view.f = 'alles'; $('#q').value = ''; sync(); layout(); };
+    grid.append(h('div', { class: 'empty', id: 'empty' }, h('b', { text: 'Niets gevonden' }), 'Probeer een andere zoekterm of filter.', h('br'), reset));
+  }
   const live = repos.filter(r => r.pages).length;
   $('#nAll').textContent = repos.length; $('#nLive').textContent = live; $('#nCode').textContent = repos.length - live;
   $('#stats').textContent = repos.length
@@ -320,10 +392,12 @@ function render() {
   $('#foot').replaceChildren(`Live opgehaald van GitHub (${ago(fetchedAt)}). `, h('a', { href: 'https://github.com/' + encodeURIComponent(USER), target: '_blank', rel: 'noopener', text: 'github.com/' + USER }),
     ' · ander account? Voeg ', h('code', { text: '?user=naam' }), ' toe aan het adres.');
 }
+function render() { syncCards(); layout(); }
 function sync() {
-  for (const b of document.querySelectorAll('.chip')) b.setAttribute('aria-pressed', String(b.dataset.f === view.f));
+  for (const b of document.querySelectorAll('#chips .chip')) b.setAttribute('aria-pressed', String(b.dataset.f === view.f));
+  $('#pvBtn').setAttribute('aria-pressed', String(view.pv));
   $('#sort').value = view.sort;
-  try { localStorage.setItem(VIEW_KEY, JSON.stringify({ f: view.f, sort: view.sort })); } catch (e) {}
+  try { localStorage.setItem(VIEW_KEY, JSON.stringify({ f: view.f, sort: view.sort, pv: view.pv })); } catch (e) {}
 }
 
 /* ---------- laden ---------- */
@@ -390,6 +464,7 @@ function show(r) {
   $('#vOut').href = pagesUrl(r);
   document.title = pretty(r.name) + ' · ' + USER;
   viewer.hidden = false; $('#main').inert = true;
+  refreshPv();
   mount(pagesUrl(r));
 }
 function hide() {
@@ -397,6 +472,7 @@ function hide() {
   current = null; clearTimeout(hintTimer);
   if (frame) { frame.remove(); frame = null; }       // stopt het programma en zijn geluid
   viewer.hidden = true; $('#main').inert = false; document.title = baseTitle;
+  refreshPv();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
 function route() {
@@ -417,11 +493,12 @@ const fullBtn = $('#vFull');
 if (!document.fullscreenEnabled) fullBtn.hidden = true;
 fullBtn.onclick = () => { (document.fullscreenElement ? document.exitFullscreen() : viewer.requestFullscreen()).catch(() => {}); };
 $('#refresh').onclick = () => load(true);
-$('#chips').addEventListener('click', e => { const b = e.target.closest('.chip'); if (!b) return; view.f = b.dataset.f; sync(); render(); });
-$('#sort').onchange = e => { view.sort = e.target.value; sync(); render(); };
-$('#q').addEventListener('input', e => { view.q = e.target.value; render(); });
+$('#chips').addEventListener('click', e => { const b = e.target.closest('.chip'); if (!b) return; view.f = b.dataset.f; sync(); layout(); });
+$('#sort').onchange = e => { view.sort = e.target.value; sync(); layout(); };
+$('#q').addEventListener('input', e => { view.q = e.target.value; layout(); });
+$('#pvBtn').onclick = () => { view.pv = !view.pv; sync(); refreshPv(); };
 // bij terugkeer naar het tabblad: lijst stilletjes opnieuw ophalen als ze al even oud is (nieuwe repositories verschijnen vanzelf)
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !current && Date.now() - fetchedAt > CACHE_MS) load(true); });
+document.addEventListener('visibilitychange', () => { refreshPv(); if (!document.hidden && !current && Date.now() - fetchedAt > CACHE_MS) load(true); });
 addEventListener('popstate', route);
 addEventListener('hashchange', route);
 addEventListener('keydown', e => { if (e.key === 'Escape' && current && !document.fullscreenElement) back(); });
